@@ -7,7 +7,8 @@ import type {
   WallpaperPool,
   WallpaperQuotaInfo,
 } from '@laull-home/shared'
-import { setCachedSettings } from '../utils/localCache'
+import { setCachedSettings, setCachedWallpapers } from '../utils/localCache'
+import { prefetchMedia } from '../utils/mediaCache'
 
 // 全局自动轮换定时器引用。
 let rotateTimer: ReturnType<typeof setInterval> | null = null
@@ -109,14 +110,21 @@ export function useWallpapers() {
       const res = await $api.wallpapers.pools({ id }).delete()
       if (res.data?.success) {
         pools.value = pools.value.filter(p => p.id !== id)
+        const fallbackPoolId = pools.value[0]?.id || ''
+        if (settings.value?.activeWallpaperPoolId === id && fallbackPoolId) {
+          settings.value.activeWallpaperPoolId = fallbackPoolId
+          setCachedSettings(settings.value)
+        }
         if (selectedPoolId.value === id) {
-          selectedPoolId.value = pools.value[0]?.id || ''
+          selectedPoolId.value = fallbackPoolId
           if (selectedPoolId.value) {
             await fetchWallpapers(selectedPoolId.value)
           } else {
             wallpapers.value = []
+            setCachedWallpapers([])
           }
         }
+        void fetchQuota()
         return true
       }
       throw new Error(res.error?.value ? String(res.error.value) : '删除图片池失败')
@@ -161,6 +169,9 @@ export function useWallpapers() {
       const res = await $api.wallpapers.get({ query: targetId ? { poolId: targetId } : {} })
       if (res.data) {
         wallpapers.value = res.data.wallpapers
+        if (!targetId || targetId === settings.value?.activeWallpaperPoolId) {
+          setCachedWallpapers(res.data.wallpapers)
+        }
         return res.data.wallpapers
       }
       return []
@@ -238,7 +249,20 @@ export function useWallpapers() {
       const res = await $api.wallpapers({ id }).put(input)
       if (res.data) {
         const updated = res.data.wallpaper
-        wallpapers.value = wallpapers.value.map(item => item.id === id ? updated : item)
+        const previous = wallpapers.value.find(item => item.id === id)
+        if (previous && previous.poolId !== updated.poolId) {
+          wallpapers.value = wallpapers.value.filter(item => item.id !== id)
+          const oldPool = pools.value.find(p => p.id === previous.poolId)
+          const newPool = pools.value.find(p => p.id === updated.poolId)
+          if (oldPool && oldPool.count !== undefined) oldPool.count = Math.max(0, oldPool.count - 1)
+          if (newPool && newPool.count !== undefined) newPool.count++
+        } else {
+          wallpapers.value = wallpapers.value.map(item => item.id === id ? updated : item)
+        }
+        if (selectedPoolId.value === settings.value?.activeWallpaperPoolId) {
+          setCachedWallpapers(wallpapers.value)
+        }
+        void fetchQuota()
         return updated
       }
       throw new Error(res.error?.value ? String(res.error.value) : '更新失败')
@@ -277,8 +301,12 @@ export function useWallpapers() {
         const set = new Set(ids)
         wallpapers.value = wallpapers.value.filter(item => !set.has(item.id))
         const pool = pools.value.find(p => p.id === selectedPoolId.value)
+        const removed = typeof res.data.deletedCount === 'number' ? res.data.deletedCount : ids.length
         if (pool && pool.count !== undefined) {
-          pool.count = Math.max(0, pool.count - ids.length)
+          pool.count = Math.max(0, pool.count - removed)
+        }
+        if (selectedPoolId.value === settings.value?.activeWallpaperPoolId) {
+          setCachedWallpapers(wallpapers.value)
         }
         void fetchQuota()
         return true
@@ -314,12 +342,28 @@ export function useWallpapers() {
         wallpaperValue: nextWallpaper.url,
       }
       applyTheme(nextSettings)
+      // 后台预缓存再下一张壁纸，下次轮换实现零等待切换。
+      const upcoming = pool[(nextIndex + 1) % pool.length]
+      if (upcoming && upcoming.url !== nextWallpaper.url) {
+        prefetchMedia(upcoming.url, 'wallpaper')
+      }
 
       if (user.value) {
         try {
-          const res = await $api.settings.put(nextSettings)
+          let res = await $api.settings.put(nextSettings)
+          // 若其他标签页更新过版本号，拉取最新 revision 重试一次避免永久失步。
+          if (res.status === 409) {
+            const latest = await $api.settings.get()
+            if (latest.data) {
+              res = await $api.settings.put({
+                ...latest.data,
+                wallpaperType: 'pool',
+                wallpaperValue: nextWallpaper.url,
+              })
+            }
+          }
           if (res.data) {
-            settings.value.revision = res.data.revision
+            settings.value = res.data
             setCachedSettings(res.data)
           }
         } catch {

@@ -331,6 +331,11 @@ export function createWallpaperService(db: AppDatabase, dataDir: string) {
         const url = input.url.trim()
         if (!url || !isValidSafeUrl(url)) throw new WallpaperError(400, '必须为有效的 http 或 https 链接')
         updates.url = url
+        // 本地上传壁纸被修改为外部链接时，同步来源类型并释放原本地物理文件。
+        if (existing.sourceType === 'upload' && !url.startsWith('/api/v1/wallpapers/image/')) {
+          updates.sourceType = 'url'
+          storage.cleanupLocalFile(existing.url)
+        }
       }
       if (input.fitMode !== undefined) {
         updates.fitMode = sanitizeFitMode(input.fitMode)
@@ -469,6 +474,11 @@ export function createWallpaperService(db: AppDatabase, dataDir: string) {
     // 读取本地图片二进制内容与类型。
     getImage(filename: string): LocalImageContent | null {
       return storage.getImage(filename)
+    },
+
+    // 按需安全缓存外部壁纸到本地磁盘并返回内容。
+    getOrCacheRemoteImage(targetUrl: string): Promise<(LocalImageContent & { cacheKey: string }) | null> {
+      return storage.getOrCacheRemoteImage(targetUrl)
     },
   }
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeRouteLeave } from 'vue-router'
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
-import { arrangeNodes, BREAKPOINTS, isWidget, scopedCss, type WidgetNode, type Bookmark, type BookmarkGroup, type Breakpoint } from '@laull-home/shared'
+import { arrangeNodes, BREAKPOINTS, isWidget, resolveBreakpoint, scopedCss, type WidgetNode, type Bookmark, type BookmarkGroup, type Breakpoint } from '@laull-home/shared'
 import { useWidgetDrag } from '../../composables/useWidgetDrag'
 import { useGridFlip } from '../../composables/useGridFlip'
 import { useDesktop } from '../../composables/useDesktop'
@@ -31,44 +31,24 @@ const emit = defineEmits<{
   saving: [value: boolean]; treeOpen: [value: boolean]; refresh: []; startEdit: []; quickAdd: []
 }>()
 // 空间画布和编辑状态。
-const { data, error, loading, saving, dirty, load, save, merge, update, add, remove, template } = useDesktop()
+const { data, error, loading, saving, dirty, editVersion, load, save, merge, update, add, remove, template } = useDesktop()
 const { updateBookmark, createGroup, updateGroup } = useBookmarks()
 const breakpoint = ref<Breakpoint>('desktop')
 const { handleDropToCanvas, handleDropToFolder } = useFolderItemDrag({
-  spaceId: computed(() => props.spaceId),
-  breakpoint,
-  data,
-  bookmarks: computed(() => props.bookmarks),
-  updateBookmark,
-  save,
-  refresh: () => emit('refresh'),
+  spaceId: computed(() => props.spaceId), breakpoint, data, bookmarks: computed(() => props.bookmarks),
+  updateBookmark, save, refresh: () => emit('refresh'),
 })
 // 组件添加与文件夹独立性管理。
 const { handleAddWidget, handleEditorCopy, ensureFoldersIndependent, addNavigation } = useCanvasWidgetAdd({
-  data,
-  saving,
-  dirty,
-  breakpoint,
-  spaceId: () => props.spaceId,
-  editing: () => props.editing,
-  bookmarks: () => props.bookmarks,
-  groups: () => props.groups,
-  createGroup,
-  add,
-  save,
-  setError: msg => { error.value = msg },
+  data, saving, dirty, breakpoint, spaceId: () => props.spaceId, editing: () => props.editing,
+  bookmarks: () => props.bookmarks, groups: () => props.groups, createGroup, add, save, setError: msg => { error.value = msg },
 })
 const canvas = ref<HTMLElement | null>(null)
 // 触屏长按文件夹内图标拖出到画布，与原生拖放共用同一套移出逻辑。
 const folderItemDrag = useFolderItemTouchDrag({
-  canvas,
-  breakpoint,
-  nodes: () => data.value?.nodes ?? [],
-  bookmarks: () => props.bookmarks,
+  canvas, breakpoint, nodes: () => data.value?.nodes ?? [], bookmarks: () => props.bookmarks,
   enabled: () => !saving.value && (props.editing || props.allowDragWithoutEdit),
-  commit: (bookmark, folderWidgetId, placement) => {
-    void handleDropToCanvas(`folder-item:${folderWidgetId}:${bookmark.groupId || ''}:${bookmark.id}`, placement)
-  },
+  commit: (bookmark, folderWidgetId, placement) => { void handleDropToCanvas(`folder-item:${folderWidgetId}:${bookmark.groupId || ''}:${bookmark.id}`, placement) },
 })
 // 触屏拾起的文件夹图标悬浮层与其落点预览。
 const folderGhost = computed(() => folderItemDrag.ghost.value)
@@ -99,7 +79,7 @@ watch(showComponentTree, isOpen => emit('treeOpen', isOpen), { immediate: true }
 const selected = ref<WidgetNode | null>(null)
 const importCode = ref(''), dragged = ref('')
 const activeStacks = ref<Record<string, number>>({})
-let observer: ResizeObserver | undefined, touchStart = 0
+let observer: ResizeObserver | undefined, touchStart = 0, resizeFrame = 0, lastMeasuredWidth = -1, hasMeasuredBreakpoint = false
 // 快捷菜单只作用于已载入且已授权的画布。
 const { user } = useAuth()
 const { contextPosition, contextItems, openContext, openContextAt, contextAction } = useCanvasContextMenu({
@@ -128,13 +108,22 @@ async function cancelChanges() {
 }
 // 供外部控制组件树显隐、取消改动与右键菜单。
 defineExpose({ addNavigation, openContext, cancelChanges, reload, toggleTree: () => { showComponentTree.value = !showComponentTree.value }, openTree: () => { showComponentTree.value = true } })
-// 自动断点取实际可用宽度。
-function resize() {
+// 自动断点取实际可用宽度并应用迟滞缓冲，杜绝滚动条与缩放边界反复抖动。
+function resize(force = false) {
   if (selectedBreakpoint.value !== 'auto') { breakpoint.value = selectedBreakpoint.value; return }
   const width = canvas.value?.clientWidth ?? window.innerWidth
-  breakpoint.value = width >= 1160 ? 'desktop' : width >= 800 ? 'laptop' : width >= 560 ? 'tablet' : 'mobile'
+  if (!force && lastMeasuredWidth >= 0 && Math.abs(width - lastMeasuredWidth) < 1) return
+  lastMeasuredWidth = width
+  const next = resolveBreakpoint(width, hasMeasuredBreakpoint ? breakpoint.value : undefined)
+  hasMeasuredBreakpoint = true
+  if (next !== breakpoint.value) breakpoint.value = next
 }
-watch(selectedBreakpoint, resize)
+// 合并同一帧内的高频 ResizeObserver 回调，防止布局反馈循环。
+function scheduleResize() {
+  if (resizeFrame) return
+  resizeFrame = window.requestAnimationFrame(() => { resizeFrame = 0; resize() })
+}
+watch(selectedBreakpoint, () => resize(true))
 watch(() => props.spaceId, async id => {
   selected.value = null
   showComponentTree.value = false
@@ -192,24 +181,10 @@ function cycle(key: string, direction = 1) {
 }
 // 组件放置与叠放提交逻辑。
 const { commitDrop } = useCanvasDropCommit({
-  data,
-  saving,
-  dirty,
-  breakpoint,
-  positions,
-  editing: () => props.editing,
-  allowDragWithoutEdit: () => props.allowDragWithoutEdit,
-  stackMode: () => stackMode.value,
-  spaceId: () => props.spaceId,
-  vector: () => drag.vector.value,
-  update,
-  remove,
-  merge,
-  createGroup,
-  updateBookmark,
-  save,
-  emitRefresh: () => emit('refresh'),
-  setError: msg => { error.value = msg },
+  data, saving, dirty, breakpoint, positions,
+  editing: () => props.editing, allowDragWithoutEdit: () => props.allowDragWithoutEdit,
+  stackMode: () => stackMode.value, spaceId: () => props.spaceId, vector: () => drag.vector.value,
+  update, remove, merge, createGroup, updateBookmark, save, emitRefresh: () => emit('refresh'), setError: msg => { error.value = msg },
 })
 // 编辑模式允许拖动全部组件，常态只开放书签和文件夹。
 function canDrag(node?: WidgetNode) {
@@ -331,7 +306,7 @@ onBeforeRouteLeave(() => !dirty.value || confirm('放弃未保存的布局修改
 // 页面关闭时保护尚未保存的草稿。
 function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value) event.preventDefault() }
 onMounted(() => {
-  resize(); observer = new ResizeObserver(resize)
+  resize(true); observer = new ResizeObserver(scheduleResize)
   if (canvas.value) observer.observe(canvas.value)
   window.addEventListener('beforeunload', beforeUnload)
 })
@@ -346,6 +321,10 @@ function triggerAutoSave() {
 watch(dirty, isDirty => {
   emit('dirty', isDirty)
   if (isDirty) triggerAutoSave()
+})
+// 连续编辑时持续重置防抖计时器，避免半途触发保存。
+watch(editVersion, () => {
+  if (dirty.value) triggerAutoSave()
 })
 
 // 统一响应组件就地内容变更并在常态下排队自动保存。
@@ -373,6 +352,7 @@ function handleEditorTemplate(node: WidgetNode) { template(node) }
 function handleEditorRemove(id: string) { remove(id) }
 
 onUnmounted(() => {
+  if (resizeFrame) { window.cancelAnimationFrame(resizeFrame); resizeFrame = 0 }
   if (autoSaveCanvasTimer) { clearTimeout(autoSaveCanvasTimer); if (dirty.value) void save() }
   observer?.disconnect()
   window.removeEventListener('beforeunload', beforeUnload)
@@ -445,7 +425,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.desktop { position: relative; width: 100%; }
+.desktop { position: relative; width: 100%; overflow-x: clip; }
 .canvas-banner { position: absolute; top: -36px; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: var(--lh-radius-full, 9999px); font-size: 12px; box-shadow: var(--lh-shadow-dropdown); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); white-space: nowrap; }
 .canvas-error { background: color-mix(in srgb, var(--lh-danger, #ef4444) 12%, var(--lh-surface, #fff)); border: 1px solid var(--lh-danger, #ef4444); color: var(--lh-danger, #ef4444); }
 .canvas-error button { background: var(--lh-danger, #ef4444); color: #fff; border: none; border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; }

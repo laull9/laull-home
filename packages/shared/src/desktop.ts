@@ -5,6 +5,44 @@ import { Type, type Static } from '@sinclair/typebox'
 export const BREAKPOINTS = { mobile: 4, tablet: 6, laptop: 8, desktop: 12 } as const
 // 断点类型。
 export type Breakpoint = keyof typeof BREAKPOINTS
+// 响应式断点默认宽度阈值与抗滚动条抖动迟滞宽度。
+export const BREAKPOINT_THRESHOLDS = { desktop: 1160, laptop: 800, tablet: 560 } as const
+// 根据容器宽度与当前断点计算稳定断点，避免滚动条显隐与缩放边界引发反复震荡。
+export function resolveBreakpoint(width: number, current?: Breakpoint, hysteresis = 28): Breakpoint {
+  if (!Number.isFinite(width) || width <= 0) return current ?? 'desktop'
+  if (!current) {
+    return width >= BREAKPOINT_THRESHOLDS.desktop
+      ? 'desktop'
+      : width >= BREAKPOINT_THRESHOLDS.laptop
+        ? 'laptop'
+        : width >= BREAKPOINT_THRESHOLDS.tablet
+          ? 'tablet'
+          : 'mobile'
+  }
+  const buffer = Math.max(0, hysteresis)
+  if (current === 'desktop') {
+    if (width >= BREAKPOINT_THRESHOLDS.desktop - buffer) return 'desktop'
+    if (width >= BREAKPOINT_THRESHOLDS.laptop) return 'laptop'
+    if (width >= BREAKPOINT_THRESHOLDS.tablet) return 'tablet'
+    return 'mobile'
+  }
+  if (current === 'laptop') {
+    if (width >= BREAKPOINT_THRESHOLDS.desktop) return 'desktop'
+    if (width >= BREAKPOINT_THRESHOLDS.laptop - buffer) return 'laptop'
+    if (width >= BREAKPOINT_THRESHOLDS.tablet) return 'tablet'
+    return 'mobile'
+  }
+  if (current === 'tablet') {
+    if (width >= BREAKPOINT_THRESHOLDS.desktop) return 'desktop'
+    if (width >= BREAKPOINT_THRESHOLDS.laptop) return 'laptop'
+    if (width >= BREAKPOINT_THRESHOLDS.tablet - buffer) return 'tablet'
+    return 'mobile'
+  }
+  if (width >= BREAKPOINT_THRESHOLDS.desktop) return 'desktop'
+  if (width >= BREAKPOINT_THRESHOLDS.laptop) return 'laptop'
+  if (width >= BREAKPOINT_THRESHOLDS.tablet) return 'tablet'
+  return 'mobile'
+}
 // 网格坐标与跨度限制。
 export const placementSchema = Type.Object({
   x: Type.Integer({ minimum: 0, maximum: 11 }), y: Type.Integer({ minimum: 0, maximum: 199 }),

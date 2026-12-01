@@ -58,22 +58,21 @@ export function useCanvasDropCommit(options: UseCanvasDropCommitOptions) {
     if (!options.stackMode() && target && node.type === 'bookmark' && target.type === 'folder') {
       let groupId = target.referenceId
       options.remove(node.id)
-      if (!groupId) {
-        const created = await options.createGroup({ spaceId: options.spaceId(), name: target.title || '新建文件夹' })
-        if (created) {
+      try {
+        if (!groupId) {
+          const created = await options.createGroup({ spaceId: options.spaceId(), name: target.title || '新建文件夹' })
+          if (!created) throw new Error('创建文件夹分组失败')
           groupId = created.id
           options.update({ ...target, referenceId: groupId })
         }
-      }
-      if (groupId && node.referenceId) {
-        try {
+        if (groupId && node.referenceId) {
           await options.updateBookmark(node.referenceId, options.spaceId(), { groupId })
           if (!options.editing()) await options.save()
           options.emitRefresh()
-        } catch (cause) {
-          options.update(node)
-          options.setError(cause instanceof Error ? cause.message : '移入文件夹失败')
         }
+      } catch (cause) {
+        options.update(node)
+        options.setError(cause instanceof Error ? cause.message : '移入文件夹失败')
       }
       return
     }

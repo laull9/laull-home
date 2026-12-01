@@ -27,6 +27,7 @@ const { rotateNext } = useWallpapers()
 const isRotating = ref(false)
 const rotateTip = ref('')
 let tipTimer: ReturnType<typeof setTimeout> | null = null
+let rotateResetTimer: ReturnType<typeof setTimeout> | null = null
 
 // 点击手动轮换壁纸。
 async function handleRotateWallpaper() {
@@ -40,7 +41,8 @@ async function handleRotateWallpaper() {
       tipTimer = setTimeout(() => { rotateTip.value = '' }, 2500)
     }
   } finally {
-    setTimeout(() => { isRotating.value = false }, 500)
+    if (rotateResetTimer) clearTimeout(rotateResetTimer)
+    rotateResetTimer = setTimeout(() => { isRotating.value = false }, 500)
   }
 }
 
@@ -95,6 +97,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (tipTimer) clearTimeout(tipTimer)
+  if (rotateResetTimer) clearTimeout(rotateResetTimer)
   document.removeEventListener("click", handleClickOutside)
 })
 </script>

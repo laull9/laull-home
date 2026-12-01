@@ -1,5 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { extname, resolve } from 'node:path'
+import { assertSafeOutboundUrl } from '../favicon/service'
 import { WallpaperError } from './service'
 
 // 允许上传的图片 MIME 类型与扩展名映射。
@@ -100,13 +102,23 @@ export interface WallpaperStorage {
   getImage: (filename: string) => LocalImageContent | null
   // 计算给定文件列表在磁盘上的实际总物理字节大小。
   getFilesTotalSize: (filenames: string[]) => number
+  // 安全抓取外链壁纸并落盘到本地缓存目录，命中缓存直接读取磁盘。
+  getOrCacheRemoteImage: (targetUrl: string) => Promise<(LocalImageContent & { cacheKey: string }) | null>
 }
 
 // 创建壁纸本地安全存储管理器。
-export function createWallpaperStorage(dataDir: string): WallpaperStorage {
+export function createWallpaperStorage(
+  dataDir: string,
+  validateUrl = assertSafeOutboundUrl,
+): WallpaperStorage {
   // 本地持久化壁纸存放目录。
   const wallpapersDir = resolve(dataDir, 'wallpapers')
   if (!existsSync(wallpapersDir)) mkdirSync(wallpapersDir, { recursive: true })
+  // 外链壁纸本地缓存目录，独立于用户上传配额。
+  const remoteCacheDir = resolve(wallpapersDir, 'cache')
+  if (!existsSync(remoteCacheDir)) mkdirSync(remoteCacheDir, { recursive: true })
+  const remoteInFlight = new Map<string, Promise<(LocalImageContent & { cacheKey: string }) | null>>()
+  const remoteIndex = new Map<string, string>()
 
   // 从 URL 提取安全的文件名。
   function extractFilenameFromUrl(url: string): string | null {
@@ -189,11 +201,131 @@ export function createWallpaperStorage(dataDir: string): WallpaperStorage {
     return total
   }
 
+  // 按扩展名推导图片响应 MIME 类型。
+  function resolveMimeByExt(filename: string): string {
+    const ext = extname(filename).toLowerCase().replace('.', '')
+    const mimeMap: Record<string, string> = {
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      png: 'image/png',
+      webp: 'image/webp',
+      gif: 'image/gif',
+      avif: 'image/avif',
+      svg: 'image/svg+xml',
+    }
+    return mimeMap[ext] ?? 'application/octet-stream'
+  }
+
+  // 限制外链壁纸本地缓存数量，按修改时间淘汰最旧条目。
+  function trimRemoteCache(maxFiles = 80): void {
+    try {
+      const files = readdirSync(remoteCacheDir).filter(name => /^[a-f0-9]+\.[a-z0-9]+$/i.test(name))
+      if (files.length <= maxFiles) return
+      files.sort((a, b) => statSync(resolve(remoteCacheDir, a)).mtimeMs - statSync(resolve(remoteCacheDir, b)).mtimeMs)
+      for (const old of files.slice(0, files.length - maxFiles)) {
+        try { unlinkSync(resolve(remoteCacheDir, old)) } catch { /* 忽略淘汰异常 */ }
+      }
+    } catch { /* 忽略缓存裁剪异常 */ }
+  }
+
+  // 安全抓取外链壁纸并写入本地磁盘缓存，防范 SSRF 与恶意文件。
+  async function getOrCacheRemoteImage(targetUrl: string): Promise<(LocalImageContent & { cacheKey: string }) | null> {
+    let parsed: URL
+    try {
+      parsed = (await validateUrl(targetUrl)).url
+    } catch {
+      return null
+    }
+    parsed.hash = ''
+    const normalized = parsed.href
+    const hash = createHash('sha256').update(normalized).digest('hex').slice(0, 24)
+
+    const indexed = remoteIndex.get(hash)
+    if (indexed && existsSync(resolve(remoteCacheDir, indexed))) {
+      return {
+        buffer: readFileSync(resolve(remoteCacheDir, indexed)),
+        contentType: resolveMimeByExt(indexed),
+        cacheKey: indexed,
+      }
+    }
+    try {
+      const matched = readdirSync(remoteCacheDir).find(name => name.startsWith(hash + '.'))
+      if (matched) {
+        remoteIndex.set(hash, matched)
+        return {
+          buffer: readFileSync(resolve(remoteCacheDir, matched)),
+          contentType: resolveMimeByExt(matched),
+          cacheKey: matched,
+        }
+      }
+    } catch { /* 忽略目录读取异常 */ }
+
+    const running = remoteInFlight.get(normalized)
+    if (running) return running
+
+    const task = (async () => {
+      let currentUrl = normalized
+      let redirects = 0
+      while (redirects <= 3) {
+        const { url, resolvedIp } = await validateUrl(currentUrl)
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 10000)
+        try {
+          const fetchUrl = new URL(url.toString())
+          if (resolvedIp && fetchUrl.protocol === 'http:') {
+            fetchUrl.hostname = resolvedIp.includes(':') ? `[${resolvedIp}]` : resolvedIp
+          }
+          const res = await fetch(fetchUrl.toString(), {
+            signal: controller.signal,
+            redirect: 'manual',
+            headers: {
+              Host: url.host,
+              'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+              accept: 'image/*,*/*;q=0.8',
+            },
+          })
+          if ([301, 302, 303, 307, 308].includes(res.status)) {
+            const location = res.headers.get('location')
+            if (!location) return null
+            currentUrl = new URL(location, currentUrl).toString()
+            redirects++
+            continue
+          }
+          if (!res.ok) return null
+          const lengthHeader = res.headers.get('content-length')
+          if (lengthHeader && Number(lengthHeader) > MAX_FILE_SIZE) return null
+          const arrayBuffer = await res.arrayBuffer()
+          if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_FILE_SIZE) return null
+          const buffer = Buffer.from(arrayBuffer)
+          const detected = detectImageFormat(buffer)
+          const filename = `${hash}.${detected.ext}`
+          writeFileSync(resolve(remoteCacheDir, filename), buffer)
+          remoteIndex.set(hash, filename)
+          trimRemoteCache()
+          return { buffer, contentType: detected.mime, cacheKey: filename }
+        } catch {
+          return null
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+      return null
+    })()
+
+    remoteInFlight.set(normalized, task)
+    try {
+      return await task
+    } finally {
+      if (remoteInFlight.get(normalized) === task) remoteInFlight.delete(normalized)
+    }
+  }
+
   return {
     cleanupLocalFile,
     saveUploadFile,
     getImage,
     getFilesTotalSize,
+    getOrCacheRemoteImage,
   }
 }
 

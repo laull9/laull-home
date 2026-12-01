@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { ref, watch } from 'vue'
 import type { WallpaperItem } from '@laull-home/shared'
+import { getMemoryCachedMediaUrl, resolveCachedMediaUrl } from '../../utils/mediaCache'
 
 // 填充模式显示文案映射。
 const FIT_MODE_LABELS: Record<string, string> = {
@@ -29,6 +31,29 @@ const emit = defineEmits<{
   (e: 'delete', item: WallpaperItem): void
 }>()
 
+// 优先从客户端本地缓存解析壁纸缩略图地址。
+const thumbSrc = ref('')
+let thumbSeq = 0
+
+// 监听壁纸地址变更并异步命中本地二进制缓存。
+watch(() => props.item.url, (rawUrl) => {
+  const seq = ++thumbSeq
+  if (!rawUrl) {
+    thumbSrc.value = ''
+    return
+  }
+  const memHit = getMemoryCachedMediaUrl(rawUrl)
+  if (memHit) {
+    thumbSrc.value = memHit
+    return
+  }
+  thumbSrc.value = rawUrl
+  if (!import.meta.client) return
+  void resolveCachedMediaUrl(rawUrl, 'wallpaper').then((resolved) => {
+    if (seq === thumbSeq && resolved) thumbSrc.value = resolved
+  })
+}, { immediate: true })
+
 // 点击卡片主区域时的处理。
 function handleCardClick() {
   if (props.isSelecting) {
@@ -46,7 +71,7 @@ function handleCardClick() {
     @click="handleCardClick"
   >
     <div class="thumb-wrapper">
-      <img :src="item.url" :alt="item.name" loading="lazy">
+      <img :src="thumbSrc || item.url" :alt="item.name" loading="lazy">
       <!-- 多选勾选按钮 -->
       <button
         v-if="isSelecting"

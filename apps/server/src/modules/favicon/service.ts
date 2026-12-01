@@ -145,16 +145,38 @@ export function createFaviconService(dataDir: string, validateUrl = assertSafeOu
   if (!existsSync(iconsDir)) mkdirSync(iconsDir, { recursive: true })
   const iconExtensions = new Set([".png", ".ico", ".svg", ".webp", ".jpg", ".jpeg", ".gif"])
   const inFlight = new Map<string, Promise<{ iconUrl: string; candidateUrls?: string[]; svgUrl?: string }>>()
+  const remoteInFlight = new Map<string, Promise<{ buffer: Buffer; contentType: string; filename: string } | null>>()
+  const cachedIndex = new Map<string, string>()
   const failedAt = new Map<string, number>()
 
-  // 查找站点地址最近写入的缓存。
+  // 严格校验缓存图标文件名，阻断目录或路径穿越字符。
+  function isSafeIconFilename(name: string): boolean {
+    return /^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(name)
+  }
+
+  // 根据扩展名推导标准图片响应 MIME 类型。
+  function resolveIconMime(filename: string): string {
+    const ext = extname(filename).toLowerCase()
+    if (ext === ".ico") return "image/x-icon"
+    if (ext === ".svg") return "image/svg+xml"
+    if (ext === ".webp") return "image/webp"
+    if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg"
+    if (ext === ".gif") return "image/gif"
+    return "image/png"
+  }
+
+  // 查找站点地址最近写入的缓存，优先读取内存索引减少磁盘扫描。
   function findCachedIcon(domainHash: string): string {
+    const indexed = cachedIndex.get(domainHash)
+    if (indexed && existsSync(join(iconsDir, indexed))) return indexed
     const names = readdirSync(iconsDir).filter((name) => {
       const ext = extname(name).toLowerCase()
       return iconExtensions.has(ext) && (name.startsWith(domainHash + "-") || name.startsWith(domainHash + "."))
     })
     names.sort((a, b) => statSync(join(iconsDir, b)).mtimeMs - statSync(join(iconsDir, a)).mtimeMs)
-    return names[0] ?? ""
+    const latest = names[0] ?? ""
+    if (latest) cachedIndex.set(domainHash, latest)
+    return latest
   }
 
   // 以站点地址和内容双哈希写入不可变文件，刷新后获得新地址且旧书签仍可访问。
@@ -164,6 +186,7 @@ export function createFaviconService(dataDir: string, validateUrl = assertSafeOu
     const filename = `${domainHash}-${contentHash}.${ext}`
     const filePath = join(iconsDir, filename)
     if (!existsSync(filePath)) writeFileSync(filePath, buffer)
+    cachedIndex.set(domainHash, filename)
     return filename
   }
 
@@ -314,20 +337,43 @@ export function createFaviconService(dataDir: string, validateUrl = assertSafeOu
   return {
     // 读取本地缓存的图标文件。
     getIcon(filename: string): { buffer: Buffer, contentType: string } | null {
-      // 严防路径穿越
-      const sanitized = filename.replace(/[^a-zA-Z0-9._-]/g, "")
-      const filePath = join(iconsDir, sanitized)
+      // 严防路径穿越与目录读取。
+      if (!isSafeIconFilename(filename)) return null
+      const filePath = join(iconsDir, filename)
       if (!existsSync(filePath)) return null
 
-      const ext = extname(sanitized).toLowerCase()
-      let contentType = "image/png"
-      if (ext === ".ico") contentType = "image/x-icon"
-      else if (ext === ".svg") contentType = "image/svg+xml"
-      else if (ext === ".webp") contentType = "image/webp"
-      else if (ext === ".jpg" || ext === ".jpeg") contentType = "image/jpeg"
-      else if (ext === ".gif") contentType = "image/gif"
+      return { buffer: readFileSync(filePath), contentType: resolveIconMime(filename) }
+    },
 
-      return { buffer: readFileSync(filePath), contentType }
+    // 按需抓取外链图标并落盘本地缓存，命中时直接返回磁盘文件。
+    async getOrCacheRemoteIcon(targetUrl: string): Promise<{ buffer: Buffer; contentType: string; filename: string } | null> {
+      const { url: safeUrl } = await validateUrl(targetUrl)
+      safeUrl.hash = ""
+      const normalized = safeUrl.href
+      const urlHash = "ext-" + createHash("sha256").update(normalized).digest("hex").slice(0, 16)
+      const cached = findCachedIcon(urlHash)
+      if (cached) {
+        const icon = this.getIcon(cached)
+        if (icon) return { ...icon, filename: cached }
+      }
+      const running = remoteInFlight.get(normalized)
+      if (running) return running
+      const task = (async () => {
+        try {
+          const { buffer } = await fetchWithSafeLimits(normalized, 3, 5000)
+          const { mime } = detectIconFormat(buffer)
+          const filename = saveFetchedIcon(urlHash, buffer)
+          return { buffer, contentType: mime, filename }
+        } catch {
+          return null
+        }
+      })()
+      remoteInFlight.set(normalized, task)
+      try {
+        return await task
+      } finally {
+        if (remoteInFlight.get(normalized) === task) remoteInFlight.delete(normalized)
+      }
     },
 
     // 保存客户端上传的图标文件。

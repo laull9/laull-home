@@ -1,3 +1,5 @@
+import { clearMediaCache } from './mediaCache'
+
 // 本地缓存数据包装结构。
 export interface CachedItem<T> {
   // 缓存写入时间戳。
@@ -102,6 +104,16 @@ export function setCachedSearchEngines<T>(data: T): void {
   setLocalCache('search_engines', data)
 }
 
+// 读取当前壁纸列表本地缓存，用于在刷新主页时立即还原单图独立填充模式。
+export function getCachedWallpapers<T>(): T | null {
+  return getLocalCache<T>('wallpapers')
+}
+
+// 写入壁纸列表本地缓存。
+export function setCachedWallpapers<T>(data: T): void {
+  setLocalCache('wallpapers', data)
+}
+
 // 清除所有已缓存的业务数据（用户登出时统一调用）。
 export function clearAllLocalCaches(): void {
   if (!isBrowser()) return
@@ -118,6 +130,7 @@ export function clearAllLocalCaches(): void {
     }
     window.localStorage.removeItem('lh_engine_favicons')
     window.localStorage.removeItem('lh_site_favicons')
+    clearMediaCache()
     navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_USER_CACHES' })
   } catch {
     // 忽略清理异常
