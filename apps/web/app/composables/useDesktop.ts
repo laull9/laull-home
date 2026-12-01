@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { findBottomRightPlacement, newWidget, type Desktop, type WidgetNode, type Breakpoint } from '@laull-home/shared'
+import { BREAKPOINTS, findBottomRightPlacement, newWidget, type Desktop, type WidgetNode, type Breakpoint } from '@laull-home/shared'
 import { getCachedDesktop, setCachedDesktop, isPrivacySpace } from '../utils/localCache'
 
 // 画布在普通空间优先使用本地缓存秒开与静默校验，隐私空间仅存内存。
@@ -10,11 +10,15 @@ export function useDesktop() {
   const loading = ref(false)
   const saving = ref(false)
   const dirty = ref(false)
+  // 每次本地编辑递增，供画布防抖计时器在连续编辑时正确重置。
+  const editVersion = ref(0)
   let generation = 0
   let currentSpace = ''
+  let queuedSave = false
   // 读取指定空间画布，普通空间应用 SWR 策略，隐私空间严格纯内存化。
   async function load(spaceId: string) {
     const request = ++generation
+    queuedSave = false
     // 跨空间加载时清空旧数据。
     if (currentSpace !== spaceId) {
       data.value = null
@@ -60,7 +64,6 @@ export function useDesktop() {
       if (request === generation) loading.value = false
     }
   }
-  let queuedSave = false
   // 保存失败保留草稿供重试或主动重读，支持在写入期间排队下一次最新快照。
   async function save() {
     if (!data.value) return
@@ -86,9 +89,11 @@ export function useDesktop() {
       if (request === generation) error.value = cause instanceof Error ? cause.message : '保存失败'
     } finally {
       saving.value = false
-      if (queuedSave) {
+      if (queuedSave && request === generation) {
         queuedSave = false
         void save()
+      } else {
+        queuedSave = false
       }
     }
   }
@@ -125,6 +130,7 @@ export function useDesktop() {
       data.value.nodes.push(updated)
     }
     dirty.value = true
+    editVersion.value++
   }
   // 添加目录组件、预设形态或模板副本。
   function add(
@@ -161,33 +167,37 @@ export function useDesktop() {
       ])
     }
     const bp = options?.breakpoint ?? 'desktop'
-    const targetW = size?.w ?? node.layouts.desktop.w
+    const desktopW = Math.max(1, Math.min(BREAKPOINTS.desktop, size?.w ?? node.layouts.desktop.w))
+    const bpW = Math.max(1, Math.min(BREAKPOINTS[bp], desktopW))
     const targetH = size?.h ?? node.layouts.desktop.h
-    const placement = findBottomRightPlacement(data.value.nodes, targetW, targetH, bp)
+    const placement = findBottomRightPlacement(data.value.nodes, bpW, targetH, bp)
+    const clampedDesktopX = Math.max(0, Math.min(BREAKPOINTS.desktop - desktopW, placement.x))
     node.layouts.desktop = {
-      x: placement.x,
+      x: clampedDesktopX,
       y: placement.y,
-      w: targetW,
+      w: desktopW,
       h: targetH,
       pinned: true,
     }
     if (bp !== 'desktop') {
       node.layouts[bp] = {
-        x: placement.x,
+        x: Math.max(0, Math.min(BREAKPOINTS[bp] - bpW, placement.x)),
         y: placement.y,
-        w: targetW,
+        w: bpW,
         h: targetH,
         pinned: true,
       }
     }
     data.value.nodes.push(node)
     dirty.value = true
+    editVersion.value++
   }
   // 删除节点无需改动原书签实体。
   function remove(id: string) {
     if (!data.value || saving.value) return
     data.value.nodes = data.value.nodes.filter(node => node.id !== id)
     dirty.value = true
+    editVersion.value++
   }
   // 模板随所属空间保存，隐私空间模板不会泄露到普通空间。
   function template(node: WidgetNode) {
@@ -195,6 +205,7 @@ export function useDesktop() {
     if (data.value.templates.length >= 40) { error.value = '最多保存 40 个模板'; return }
     data.value.templates.push({ ...JSON.parse(JSON.stringify(node)), id: crypto.randomUUID(), stackId: '' })
     dirty.value = true
+    editVersion.value++
   }
-  return { data, error, loading, saving, dirty, load, save, merge, update, add, remove, template }
+  return { data, error, loading, saving, dirty, editVersion, load, save, merge, update, add, remove, template }
 }

@@ -148,22 +148,28 @@ export function createApp(db: AppDatabase, config: ServerConfig) {
       cookie.lh_session!.set({ ...cookieOptions, value: result.token, expires: new Date(result.expiresAt) })
       return { user: result.user }
     }, { body: loginSchema })
-    .get('/icons/:filename', ({ params, set, status }) => {
+    .get('/icons/:filename', ({ params, request, set, status }) => {
       const icon = faviconService.getIcon(params.filename)
       if (!icon) return status(404, { code: 'NOT_FOUND', message: '图标不存在' })
-      set.headers['content-type'] = icon.contentType
+      const etag = `"icon-${params.filename}"`
+      set.headers['etag'] = etag
       set.headers['cache-control'] = 'public, max-age=31536000, immutable'
       set.headers['access-control-allow-origin'] = '*'
+      if (request.headers.get('if-none-match') === etag) return status(304)
+      set.headers['content-type'] = icon.contentType
       if (icon.contentType === 'image/svg+xml') {
         set.headers['content-security-policy'] = "default-src 'none'; sandbox"
       }
       return icon.buffer
     }, { params: t.Object({ filename: t.String() }) })
-    .get('/wallpapers/image/:filename', ({ params, set, status }) => {
+    .get('/wallpapers/image/:filename', ({ params, request, set, status }) => {
       const image = wallpaperService.getImage(params.filename)
       if (!image) return status(404, { code: 'NOT_FOUND', message: '壁纸不存在' })
+      const etag = `"wp-${params.filename}"`
+      set.headers['etag'] = etag
+      set.headers['cache-control'] = 'public, max-age=31536000, immutable'
+      if (request.headers.get('if-none-match') === etag) return status(304)
       set.headers['content-type'] = image.contentType
-      set.headers['cache-control'] = 'public, max-age=604800, immutable'
       if (image.contentType === 'image/svg+xml') {
         set.headers['content-security-policy'] = "default-src 'none'; sandbox"
       }
@@ -400,6 +406,28 @@ export function createApp(db: AppDatabase, config: ServerConfig) {
         file: t.File(),
       }),
     })
+    .get('/favicon/proxy', async ({ query, request, set, status }) => {
+      const cached = await faviconService.getOrCacheRemoteIcon(query.url)
+      if (!cached) return status(404, { code: 'NOT_FOUND', message: '无法缓存外部图标' })
+      const etag = `"icon-proxy-${cached.filename}"`
+      set.headers['etag'] = etag
+      set.headers['cache-control'] = 'private, max-age=31536000, immutable'
+      if (request.headers.get('if-none-match') === etag) return status(304)
+      set.headers['content-type'] = cached.contentType
+      if (cached.contentType === 'image/svg+xml') set.headers['content-security-policy'] = "default-src 'none'; sandbox"
+      return cached.buffer
+    }, { query: t.Object({ url: t.String({ maxLength: 2048 }) }) })
+    .get('/wallpapers/proxy', async ({ query, request, set, status }) => {
+      const cached = await wallpaperService.getOrCacheRemoteImage(query.url)
+      if (!cached) return status(404, { code: 'NOT_FOUND', message: '无法缓存外部壁纸' })
+      const etag = `"wp-proxy-${cached.cacheKey}"`
+      set.headers['etag'] = etag
+      set.headers['cache-control'] = 'private, max-age=31536000, immutable'
+      if (request.headers.get('if-none-match') === etag) return status(304)
+      set.headers['content-type'] = cached.contentType
+      if (cached.contentType === 'image/svg+xml') set.headers['content-security-policy'] = "default-src 'none'; sandbox"
+      return cached.buffer
+    }, { query: t.Object({ url: t.String({ maxLength: 2048 }) }) })
     .get('/wallpapers/pools', ({ user }) => {
       return { pools: wallpaperService.listPools(user.id) }
     })

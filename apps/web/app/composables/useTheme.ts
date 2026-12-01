@@ -1,5 +1,13 @@
 import { DEFAULT_THEME, scopedCss, type HomeSettings, type WallpaperItem } from '@laull-home/shared'
 import { COLOR_PRESETS, normalizeThemeId, resolveThemeTokens, THEME_PRESETS } from '../utils/themePresets'
+import { getCachedWallpapers } from '../utils/localCache'
+import { getMemoryCachedMediaUrl, resolveCachedMediaUrl } from '../utils/mediaCache'
+
+// 安全构造 CSS url() 值，避免壁纸地址中的括号或引号破坏背景渲染。
+function toCssUrl(value: string): string {
+  const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]/g, '')
+  return `url("${escaped}")`
+}
 
 // 根据填充模式解析对应的 CSS 背景图样式对象。
 function resolveFitModeStyles(mode?: string | null) {
@@ -42,6 +50,25 @@ function resolveFitModeStyles(mode?: string | null) {
 export function useTheme() {
   const settings = useState<HomeSettings | null>("theme:settings", () => null)
   const isDark = useState<boolean>("theme:isDark", () => false)
+  // 壁纸本地持久化缓存解析结果（原地址 -> 本地 ObjectURL）。
+  const resolvedWallpapers = useState<Record<string, string>>("theme:resolved-wallpapers", () => ({}))
+  const wallpaperSeq = useState<number>("theme:wallpaper-seq", () => 0)
+
+  // 异步从 IndexedDB 或受控缓存代理加载壁纸二进制并驻留 ObjectURL。
+  function ensureWallpaperCached(rawUrl?: string) {
+    if (import.meta.server || !rawUrl) return
+    const memHit = getMemoryCachedMediaUrl(rawUrl)
+    if (memHit) {
+      resolvedWallpapers.value[rawUrl] = memHit
+      return
+    }
+    const seq = ++wallpaperSeq.value
+    void resolveCachedMediaUrl(rawUrl, 'wallpaper').then((resolved) => {
+      if (seq === wallpaperSeq.value && resolved) {
+        resolvedWallpapers.value[rawUrl] = resolved
+      }
+    })
+  }
 
   // 注入或更新用户自定义 CSS 样式标签。
   function applyCustomCss(cssText?: string) {
@@ -67,11 +94,13 @@ export function useTheme() {
       return { backgroundImage: s.wallpaperValue }
     }
     if ((s.wallpaperType === "url" || s.wallpaperType === "pool") && s.wallpaperValue) {
-      const cachedWallpapers = useState<WallpaperItem[]>('wallpapers:list').value
-      const matched = cachedWallpapers?.find(w => w.url === s.wallpaperValue)
+      const stateWallpapers = useState<WallpaperItem[]>('wallpapers:list').value
+      const wallpaperList = stateWallpapers?.length ? stateWallpapers : (getCachedWallpapers<WallpaperItem[]>() ?? [])
+      const matched = wallpaperList.find(w => w.url === s.wallpaperValue)
       const effectiveMode = matched?.fitMode || s.wallpaperFitMode || 'cover'
+      const effectiveUrl = resolvedWallpapers.value[s.wallpaperValue] || getMemoryCachedMediaUrl(s.wallpaperValue) || s.wallpaperValue
       return {
-        backgroundImage: "url(" + s.wallpaperValue + ")",
+        backgroundImage: toCssUrl(effectiveUrl),
         ...resolveFitModeStyles(effectiveMode),
       }
     }
@@ -82,6 +111,9 @@ export function useTheme() {
   function applyTheme(s: HomeSettings) {
     settings.value = s
     if (import.meta.server) return
+    if ((s.wallpaperType === 'url' || s.wallpaperType === 'pool') && s.wallpaperValue) {
+      ensureWallpaperCached(s.wallpaperValue)
+    }
 
     const appearance = s.appearance ?? "system"
     let dark = false

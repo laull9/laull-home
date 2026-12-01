@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createApp } from '../src/app'
-import { openDatabase } from '../src/db'
+import { openDatabase, type AppDatabase } from '../src/db'
 import { createAuthService, ensureInitialUser } from '../src/modules/auth/service'
 import { createSpacesService } from '../src/modules/spaces/service'
 import { createDesktopService } from '../src/modules/desktop/service'
@@ -18,15 +21,27 @@ import {
 import type { ServerConfig } from '../src/config'
 import type { IntegrationManifest } from '@laull-home/shared'
 
+// 记录测试创建的临时数据目录与数据库连接，测试后统一清理。
+const tempDirs: string[] = []
+const databases: AppDatabase[] = []
+
+afterEach(() => {
+  for (const db of databases.splice(0)) db.close()
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
 // 构造测试环境与隔离数据库。
 async function createTestEnv() {
   const db = openDatabase(':memory:')
+  databases.push(db)
+  const dataDir = mkdtempSync(join(tmpdir(), 'lh-int-test-'))
+  tempDirs.push(dataDir)
   await ensureInitialUser(db)
   const config: ServerConfig = {
     port: 3001,
     host: '127.0.0.1',
     origin: 'http://localhost:3000',
-    dataDir: ':memory:',
+    dataDir,
     databasePath: ':memory:',
     sessionDays: 7,
     secureCookie: false,

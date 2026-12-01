@@ -41,8 +41,9 @@ const editingEngine = ref<SearchEngine | null>(null)
 // 搜索栏容器引用，用于处理点击外部关闭下拉面板。
 const searchContainerRef = ref<HTMLElement | null>(null)
 
-// 建议防抖定时器引用。
+// 建议防抖定时器引用与请求序号（防止慢响应覆盖最新输入）。
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let suggestionSeq = 0
 
 // 是否正处于键盘按键导航挑选联想词过程中。
 let isNavigatingSuggestions = false
@@ -63,11 +64,13 @@ const placeholderText = computed(() => {
 // 触发联想词拉取。
 async function triggerFetchSuggestions(text: string) {
   if (debounceTimer) clearTimeout(debounceTimer)
+  const seq = ++suggestionSeq
   const trimmed = text.trim()
   if (!trimmed || looksLikeUrl(trimmed) || isDropdownOpen.value) {
     suggestions.value = []
     isSuggestionsOpen.value = false
     selectedSuggestionIndex.value = -1
+    isSuggestionsLoading.value = false
     return
   }
 
@@ -87,11 +90,12 @@ async function triggerFetchSuggestions(text: string) {
     isSuggestionsLoading.value = true
     try {
       const items = await fetchSuggestions(trimmed, activeEngine.value?.id)
+      if (seq !== suggestionSeq) return
       suggestions.value = items
       isSuggestionsOpen.value = items.length > 0 && !isDropdownOpen.value
       selectedSuggestionIndex.value = -1
     } finally {
-      isSuggestionsLoading.value = false
+      if (seq === suggestionSeq) isSuggestionsLoading.value = false
     }
   }, 150)
 }

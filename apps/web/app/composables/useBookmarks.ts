@@ -57,11 +57,11 @@ export function useBookmarks() {
       if (groupsRes.data) groups.value = groupsRes.data.groups
       if (bookmarksRes.data) bookmarks.value = bookmarksRes.data.bookmarks
 
-      // 普通空间同步更新最新快照到本地缓存。
-      if (!isPrivacySpace(spaceId) && groupsRes.data && bookmarksRes.data) {
+      // 普通空间同步更新最新快照到本地缓存（兼容单接口 304 另一接口 200 场景）。
+      if (!isPrivacySpace(spaceId) && (groupsRes.data || bookmarksRes.data)) {
         setCachedBookmarks(spaceId, {
-          groups: groupsRes.data.groups,
-          bookmarks: bookmarksRes.data.bookmarks,
+          groups: groups.value,
+          bookmarks: bookmarks.value,
         })
       }
     } catch (err: unknown) {

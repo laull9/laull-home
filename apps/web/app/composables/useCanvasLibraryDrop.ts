@@ -45,11 +45,11 @@ export function useCanvasLibraryDrop(options: UseCanvasLibraryDropOptions) {
 
     nativeHoverFolderId.value = null
     const item = activeDragTreeItem.value
-    const w = item?.w ?? 1
+    const columns = BREAKPOINTS[options.breakpoint.value]
+    const w = Math.max(1, Math.min(columns, item?.w ?? 1))
     const h = item?.h ?? 1
     const grid = options.canvas.value
     const bounds = grid.getBoundingClientRect()
-    const columns = BREAKPOINTS[options.breakpoint.value]
     const gap = parseFloat(getComputedStyle(grid).columnGap) || 0
     const rowGap = parseFloat(getComputedStyle(grid).rowGap) || 0
     const cell = (bounds.width - gap * (columns - 1)) / columns
@@ -135,8 +135,13 @@ export function useCanvasLibraryDrop(options: UseCanvasLibraryDropOptions) {
     const node = options.data.value.nodes.at(-1)
     if (!node) return
     if (targetP) {
-      node.layouts[options.breakpoint.value] = { ...targetP }
-      node.layouts.desktop = { ...targetP }
+      const bp = options.breakpoint.value
+      const bpCols = BREAKPOINTS[bp]
+      const bpW = Math.max(1, Math.min(bpCols, targetP.w))
+      const bpLayout = { ...targetP, w: bpW, x: Math.max(0, Math.min(bpCols - bpW, targetP.x)) }
+      node.layouts[bp] = bpLayout
+      const deskW = Math.max(1, Math.min(BREAKPOINTS.desktop, node.layouts.desktop.w))
+      node.layouts.desktop = { ...bpLayout, w: deskW, x: Math.max(0, Math.min(BREAKPOINTS.desktop - deskW, bpLayout.x)) }
     }
     options.dirty.value = true
     if (!options.editing()) await options.save()

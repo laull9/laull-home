@@ -15,12 +15,25 @@ const { user, refresh, logout } = useAuth()
 const { spaces, activeSpaceId, fetchSpaces, unlockPrivacySpace, lockPrivacySpace } = useSpaces()
 const { groups, bookmarks, loadData, createGroup, updateGroup } = useBookmarks()
 const { $api } = useNuxtApp()
-const { applyTheme } = useTheme()
+const { applyTheme, settings } = useTheme()
 
-// 主页标题。
+// 主页标题并实时同步到浏览器标签页。
 const pageTitle = ref("我的主页")
+useHead({ title: () => pageTitle.value || '我的主页' })
 // 非编辑模式下是否允许拖动图标链接。
 const allowDragWithoutEdit = ref(true)
+
+// 同步外观设置中的主页标题与交互开关。
+function syncHomeSettings(next: HomeSettings) {
+  pageTitle.value = next.title
+  if (next.allowDragWithoutEdit !== undefined) {
+    allowDragWithoutEdit.value = next.allowDragWithoutEdit
+  }
+}
+
+watch(settings, (next) => {
+  if (next) syncHomeSettings(next)
+}, { immediate: true })
 
 // 编辑模式开关状态。
 const isEditMode = ref(false)
@@ -112,31 +125,29 @@ onMounted(async () => {
   // 1. 优先使用本地持久化缓存还原外观设置，消除主题抖动并实现即刻渲染。
   const cachedSettings = getCachedSettings<HomeSettings>()
   if (cachedSettings) {
-    pageTitle.value = cachedSettings.title
-    if (cachedSettings.allowDragWithoutEdit !== undefined) {
-      allowDragWithoutEdit.value = cachedSettings.allowDragWithoutEdit
+    syncHomeSettings(cachedSettings)
+    if (!settings.value) applyTheme(cachedSettings)
+  }
+
+  if (!user.value) {
+    try {
+      await refresh()
+    } catch {
+      // 忽略异常
     }
-    applyTheme(cachedSettings)
   }
 
-  try {
-    await refresh()
-  } catch {
-    // 忽略异常
-  }
-
-  try {
-    const res = await $api.settings.get()
-    if (res.data) {
-      pageTitle.value = res.data.title
-      if (res.data.allowDragWithoutEdit !== undefined) {
-        allowDragWithoutEdit.value = res.data.allowDragWithoutEdit
+  if (!settings.value) {
+    try {
+      const res = await $api.settings.get()
+      if (res.data) {
+        syncHomeSettings(res.data)
+        applyTheme(res.data)
+        setCachedSettings(res.data)
       }
-      applyTheme(res.data)
-      setCachedSettings(res.data)
+    } catch {
+      // 访客读取失败保持默认
     }
-  } catch {
-    // 访客读取失败保持默认
   }
 
   if (user.value) {
@@ -160,11 +171,9 @@ useDesktopEvents({
     try {
       const res = await $api.settings.get()
       if (res.data) {
-        pageTitle.value = res.data.title
-        if (res.data.allowDragWithoutEdit !== undefined) {
-          allowDragWithoutEdit.value = res.data.allowDragWithoutEdit
-        }
+        syncHomeSettings(res.data)
         applyTheme(res.data)
+        setCachedSettings(res.data)
       }
     } catch {
       // 忽略拉取错误
@@ -182,11 +191,9 @@ useDesktopEvents({
     try {
       const res = await $api.settings.get()
       if (res.data) {
-        pageTitle.value = res.data.title
-        if (res.data.allowDragWithoutEdit !== undefined) {
-          allowDragWithoutEdit.value = res.data.allowDragWithoutEdit
-        }
+        syncHomeSettings(res.data)
         applyTheme(res.data)
+        setCachedSettings(res.data)
       }
     } catch {
       // 忽略拉取错误

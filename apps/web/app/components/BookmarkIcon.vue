@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { getMemoryCachedMediaUrl, resolveCachedMediaUrl } from '../utils/mediaCache'
 
-// 书签图标统一处理自定义地址、缓存与失败回退。
+// 书签图标统一处理自定义地址、本地缓存与失败回退。
 const props = withDefaults(defineProps<{ title: string; iconUrl: string; siteUrl?: string }>(), { siteUrl: '' })
 
 // 获取全局明暗主题偏好。
@@ -9,11 +10,24 @@ const { isDark } = useTheme()
 
 // 图标恢复复用站点级内存与持久化缓存，避免同页重复探测。
 const recoveredIcons = useState<Record<string, string>>('lh:site-favicons', () => ({}))
+const hydratedRecovered = useState<boolean>('lh:site-favicons-hydrated', () => false)
 const fetchingIcons = useState<Set<string>>('lh:fetching-site-favicons', () => new Set<string>())
 const retryAfter = useState<Record<string, number>>('lh:site-favicon-retry', () => ({}))
 const { fetchFavicon } = useBookmarks()
 const currentSource = ref('')
+const displaySource = ref('')
 const failedSources = new Set<string>()
+let resolveSeq = 0
+
+// 一次性从本地存储恢复已探测的站点图标映射，避免百个书签重复解析 JSON。
+function hydrateRecoveredIcons() {
+  if (!import.meta.client || hydratedRecovered.value) return
+  hydratedRecovered.value = true
+  try {
+    const stored = window.localStorage.getItem('lh_site_favicons')
+    if (stored) Object.assign(recoveredIcons.value, JSON.parse(stored))
+  } catch { /* 忽略损坏或不可用的本地缓存。 */ }
+}
 
 // 标记当前图标是否为深色透明图标。
 const isDarkIcon = ref(false)
@@ -50,12 +64,42 @@ const candidates = computed(() => [...new Set([
   normalizeSource(recoveredIcons.value[siteOrigin.value] ?? ''),
 ].filter(Boolean))])
 
+// 将原始图标地址解析为浏览器本地持久化缓存 ObjectURL。
+function syncDisplaySource(raw: string) {
+  const seq = ++resolveSeq
+  if (!raw) {
+    displaySource.value = ''
+    return
+  }
+  const memHit = getMemoryCachedMediaUrl(raw)
+  if (memHit) {
+    displaySource.value = memHit
+    return
+  }
+  if (!import.meta.client) {
+    displaySource.value = raw
+    return
+  }
+  void resolveCachedMediaUrl(raw, 'icon').then((resolved) => {
+    if (seq === resolveSeq && currentSource.value === raw) {
+      displaySource.value = resolved || raw
+    }
+  })
+}
+
 // 监听地址变化重置失败记录与深色判定状态。
 watch(() => [props.iconUrl, props.siteUrl], () => {
+  hydrateRecoveredIcons()
   failedSources.clear()
   currentSource.value = candidates.value[0] ?? ''
   isDarkIcon.value = matchesDarkKeyword(props.title + ' ' + props.iconUrl)
 }, { immediate: true })
+
+// 监听当前生效源地址，自动命中并更新本地二进制缓存地址。
+watch(currentSource, (next) => {
+  syncDisplaySource(next)
+}, { immediate: true })
+
 // 其他实例完成同站点探测后立即接入共享结果。
 watch(candidates, next => {
   if (!currentSource.value) currentSource.value = next.find(url => !failedSources.has(url)) ?? ''
@@ -90,11 +134,10 @@ function handleImageError() {
 
 // 首次挂载恢复持久化的站点图标，并为缺失图标启动后台探测。
 onMounted(() => {
-  try {
-    const stored = window.localStorage.getItem('lh_site_favicons')
-    if (stored) Object.assign(recoveredIcons.value, JSON.parse(stored))
-  } catch { /* 忽略损坏或不可用的本地缓存。 */ }
-  currentSource.value = candidates.value.find(url => !failedSources.has(url)) ?? ''
+  hydrateRecoveredIcons()
+  const next = candidates.value.find(url => !failedSources.has(url)) ?? ''
+  if (next !== currentSource.value) currentSource.value = next
+  else if (next) syncDisplaySource(next)
   if (!currentSource.value) void recoverSource()
 })
 
@@ -155,8 +198,8 @@ function handleImageLoad(event: Event) {
     :class="{ 'dark-contrast-plate': isDark && isDarkIcon }"
   >
     <img
-      v-if="currentSource"
-      :src="currentSource"
+      v-if="displaySource"
+      :src="displaySource"
       alt=""
       draggable="false"
       loading="lazy"

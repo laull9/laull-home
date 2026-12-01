@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { extractSiteOrigin } from '@laull-home/shared'
+import { getMemoryCachedMediaUrl, resolveCachedMediaUrl } from '../utils/mediaCache'
 
 // 搜索引擎图标组件属性声明。
 const props = withDefaults(
@@ -27,11 +28,30 @@ const { isDark } = useTheme()
 // 获取图标探测方法。
 const { fetchFavicon } = useBookmarks()
 
-// 全局内存共享的搜索引擎 Favicon 缓存字典。
+// 全局内存共享的搜索引擎 Favicon 缓存字典与水合标记。
 const iconCache = useState<Record<string, string>>('lh:engine-favicons', () => ({}))
+const iconCacheHydrated = useState<boolean>('lh:engine-favicons-hydrated', () => false)
 
 // 当前组件图片加载失败标志。
 const imgFailed = ref(false)
+// 解析后的本地缓存图片地址。
+const displayIconUrl = ref('')
+let resolveSeq = 0
+
+// 一次性从本地存储加载搜索引擎图标映射，避免抢先触发重复网络探测。
+function hydrateEngineIcons() {
+  if (!import.meta.client || iconCacheHydrated.value) return
+  iconCacheHydrated.value = true
+  try {
+    const stored = window.localStorage.getItem('lh_engine_favicons')
+    if (stored) {
+      const parsed = JSON.parse(stored)
+      if (parsed && typeof parsed === 'object') {
+        Object.assign(iconCache.value, parsed)
+      }
+    }
+  } catch { /* 忽略读取异常。 */ }
+}
 
 // 标记当前图标是否为深色透明图标。
 const isDarkIcon = ref(false)
@@ -91,33 +111,42 @@ async function fetchAndStoreIcon(targetOrigin: string) {
   }
 }
 
-// 监听地址变化触发重置与异步拉取。
+// 监听地址变化触发重置与异步拉取（先水合本地映射避免每次刷新重打接口）。
 watch(siteOrigin, (origin) => {
+  hydrateEngineIcons()
   imgFailed.value = false
   isDarkIcon.value = matchesDarkKeyword(props.name + " " + props.id + " " + (origin || ""))
-  if (origin && !iconCache.value[origin]) {
+  if (origin && !iconCache.value[origin] && import.meta.client) {
     void fetchAndStoreIcon(origin)
   }
 }, { immediate: true })
 
-// 客户端初始化时读取 LocalStorage 本地持久化缓存。
-onMounted(() => {
-  if (import.meta.client) {
-    try {
-      const stored = window.localStorage.getItem('lh_engine_favicons')
-      if (stored) {
-        const parsed = JSON.parse(stored)
-        if (parsed && typeof parsed === 'object') {
-          for (const key of Object.keys(parsed)) {
-            if (typeof parsed[key] === 'string' && parsed[key].endsWith('.svg')) {
-              delete parsed[key]
-            }
-          }
-          Object.assign(iconCache.value, parsed)
-        }
-      }
-    } catch { /* 忽略读取异常。 */ }
+// 监听缓存图标地址变化，优先命中客户端 IndexedDB 本地二进制缓存。
+watch(cachedIconUrl, (raw) => {
+  const seq = ++resolveSeq
+  if (!raw) {
+    displayIconUrl.value = ''
+    return
   }
+  const memHit = getMemoryCachedMediaUrl(raw)
+  if (memHit) {
+    displayIconUrl.value = memHit
+    return
+  }
+  if (!import.meta.client) {
+    displayIconUrl.value = raw
+    return
+  }
+  void resolveCachedMediaUrl(raw, 'icon').then((resolved) => {
+    if (seq === resolveSeq && cachedIconUrl.value === raw) {
+      displayIconUrl.value = resolved || raw
+    }
+  })
+}, { immediate: true })
+
+// 客户端初始化时补齐本地缓存加载。
+onMounted(() => {
+  hydrateEngineIcons()
   if (siteOrigin.value && !iconCache.value[siteOrigin.value]) {
     void fetchAndStoreIcon(siteOrigin.value)
   }
@@ -174,8 +203,8 @@ function handleImgLoad(event: Event) {
   >
     <!-- 已拉取到真实站点 Favicon，优先呈现原汁原味真实图标 -->
     <img
-      v-if="cachedIconUrl && !imgFailed"
-      :src="cachedIconUrl"
+      v-if="displayIconUrl && !imgFailed"
+      :src="displayIconUrl"
       alt=""
       draggable="false"
       loading="lazy"

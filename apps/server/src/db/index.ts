@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { drizzle, type BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite'
-import { asc } from 'drizzle-orm'
+import { asc, eq } from 'drizzle-orm'
 import { migrations } from './migrations'
 import * as schema from './schema'
 
@@ -17,7 +17,8 @@ export function openDatabase(path: string): AppDatabase {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const sqlite = new Database(path, { create: true, strict: true })
   try {
-    sqlite.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;')
+    // 迁移期间关闭外键约束以兼容跨版本表重建与种子初始化，完成后再恢复严格校验。
+    sqlite.exec('PRAGMA foreign_keys = OFF; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;')
     const db = Object.assign(drizzle({ client: sqlite, schema }), {
       close: () => sqlite.close(),
     }) as AppDatabase
@@ -39,6 +40,14 @@ export function openDatabase(path: string): AppDatabase {
           continue
         }
         sqlite.exec(migration.sql)
+        // 兼容 SQLite 3.54+：全新空库尚未初始化 default 空间时，跳过 v3 迁移中依赖该空间的种子记录。
+        if (migration.version === 3) {
+          const defaultSpace = db.select({ id: schema.spaces.id }).from(schema.spaces).where(eq(schema.spaces.id, 'default')).get()
+          if (!defaultSpace) {
+            db.delete(schema.bookmarks).where(eq(schema.bookmarks.spaceId, 'default')).run()
+            db.delete(schema.bookmarkGroups).where(eq(schema.bookmarkGroups.spaceId, 'default')).run()
+          }
+        }
         db.insert(schema.schemaMigrations).values({
           version: migration.version,
           checksum,
@@ -46,6 +55,7 @@ export function openDatabase(path: string): AppDatabase {
         }).run()
       }
     }).immediate()
+    sqlite.exec('PRAGMA foreign_keys = ON;')
     return db
   } catch (error) {
     sqlite.close()

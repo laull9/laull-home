@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import type { HomeSettings } from '@laull-home/shared'
 import { useWallpapers } from './composables/useWallpapers'
+import { getCachedSettings, setCachedSettings } from './utils/localCache'
 
 // 顶层挂载页面并恢复会话与主题状态。
 const { refresh } = useAuth()
@@ -24,6 +26,12 @@ onUnmounted(() => stopTheme?.())
 onMounted(async () => {
   stopTheme = setupSystemThemeListener()
   document.documentElement.classList.add('preload-no-transition')
+  // 优先使用本地持久化设置秒级还原外观与壁纸，避免首屏闪烁及 304/离线被重置。
+  const cached = getCachedSettings<HomeSettings>()
+  if (cached) {
+    applyTheme(cached)
+    setupAutoRotate()
+  }
   try {
     const [, res] = await Promise.allSettled([
       refresh().catch(() => {}),
@@ -31,9 +39,10 @@ onMounted(async () => {
     ])
     if (res.status === 'fulfilled' && res.value?.data) {
       applyTheme(res.value.data)
+      setCachedSettings(res.value.data)
       setupAutoRotate()
-    } else {
-      // 访客使用默认设置。
+    } else if (!cached && (res.status !== 'fulfilled' || res.value?.status !== 304)) {
+      // 无本地缓存且非 304 时，访客回退到默认设置。
       applyTheme({
         revision: 0,
         title: '我的主页',
@@ -142,6 +151,7 @@ body {
   color: var(--lh-text);
   font-family: var(--lh-font-family);
   -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
 }
 
 .app-root {

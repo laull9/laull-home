@@ -13,7 +13,6 @@ const {
   createPool,
   updatePool,
   deletePool,
-  setActivePool,
 } = useWallpapers()
 
 // 新建图片池状态。
@@ -160,13 +159,9 @@ function handleDeletePool(pool: WallpaperPool) {
   )
 }
 
-// 设为当前使用的图片池。
-async function handleSetActive(poolId: string) {
-  try {
-    await setActivePool(poolId)
-  } catch (err: unknown) {
-    showAlert(err instanceof Error ? err.message : '切换图片池失败', '错误', 'error')
-  }
+// 设为当前使用的图片池，通过设置草稿统一自动保存以避免版本号冲突。
+function handleSetActive(poolId: string) {
+  model.value.activeWallpaperPoolId = poolId
 }
 </script>
 
